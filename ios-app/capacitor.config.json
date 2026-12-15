@@ -1,0 +1,28 @@
+{
+  "appId": "com.avivloya.shevetchen",
+  "appName": "Shevet Chen",
+  "webDir": "www",
+  "server": {
+    "url": "https://avivloya.github.io/shevet-chen/",
+    "errorPath": "offline.html",
+    "allowNavigation": ["avivloya.github.io"]
+  },
+  "appendUserAgent": "ShevetChenApp",
+  "backgroundColor": "#faf7f2",
+  "ios": {
+    "contentInset": "never",
+    "scheme": "Shevet Chen",
+    "limitsNavigationsToAppBoundDomains": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 600,
+      "launchAutoHide": true,
+      "backgroundColor": "#faf7f2",
+      "showSpinner": false
+    },
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
+    }
+  }
+}

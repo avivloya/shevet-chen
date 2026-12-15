@@ -1,0 +1,51 @@
+# Builds the Shevet Chen iPhone app in the cloud (no Mac needed) and uploads it to TestFlight.
+# Setup steps are in ios-app/README.md.
+workflows:
+  ios-testflight:
+    name: iPhone app -> TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      # The name you gave the App Store Connect API key in Codemagic
+      # (Team settings > Integrations > Developer Portal).
+      app_store_connect: Shevet Chen
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.avivloya.shevetchen
+      vars:
+        # Raise this if TestFlight ever says the build number was already used.
+        BUILD_OFFSET: 0
+      node: 24
+      xcode: latest
+    scripts:
+      - name: Install Capacitor
+        script: |
+          cd ios-app
+          npm ci
+      - name: Prepare the Xcode project
+        script: |
+          cd ios-app
+          npx cap sync ios
+      - name: Use the signing files
+        script: |
+          xcode-project use-profiles
+      - name: Set the build number
+        script: |
+          # Each upload needs a higher build number than the last one.
+          # BUILD_NUMBER is Codemagic's own counter for this workflow (1, 2, 3...).
+          NEXT=$(( ${BUILD_NUMBER:-1} + ${BUILD_OFFSET:-0} ))
+          echo "Build number: $NEXT"
+          sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9]*;/CURRENT_PROJECT_VERSION = $NEXT;/g" ios-app/ios/App/App.xcodeproj/project.pbxproj
+      - name: Build the app
+        script: |
+          xcode-project build-ipa \
+            --project "ios-app/ios/App/App.xcodeproj" \
+            --scheme "App"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
