@@ -17,6 +17,14 @@
                                    (claude-haiku-5-5 is much cheaper)
     Bindings:
       PUSH               (KV namespace)  needed for notifications
+
+    For notifications in the iPhone App Store app (Apple push, APNs), also add:
+      APNS_KEY           (Secret)  the whole text of the .p8 key file from
+                                   developer.apple.com > Keys (Apple Push Notifications service)
+      APNS_KEY_ID        (Text)    the 10-character Key ID shown next to that key
+      APNS_TEAM_ID       (Text)    your 10-character Team ID (top right of developer.apple.com)
+      APNS_TOPIC         (Text)    optional, the app's bundle ID, default com.avivloya.shevetchen
+      APNS_SANDBOX       (Text)    optional, "1" only when testing a build run straight from Xcode
 */
 
 const FIREBASE_API_KEY = "AIzaSyC_jqZL8B-y2hiGXXCWJfMsKLTPpAas4To";
@@ -160,6 +168,13 @@ async function pushSubscribe(env, me, body) {
     rec.subs = rec.subs.slice(-5);   // up to 5 devices
   }
   if (body.drop) rec.subs = (rec.subs || []).filter(s => s.endpoint !== body.drop);
+  // iPhone app: Apple push token (hex)
+  rec.apns = rec.apns || [];
+  if (typeof body.apns === "string" && /^[0-9a-fA-F]{32,200}$/.test(body.apns)) {
+    rec.apns = rec.apns.filter(t => t !== body.apns.toLowerCase());
+    rec.apns.push(body.apns.toLowerCase());
+    rec.apns = rec.apns.slice(-5);
+  }
   const prefs = {};
   TYPES.forEach(t => { prefs[t] = !(body.prefs && body.prefs[t] === false); });
   Object.assign(rec, {
@@ -168,7 +183,7 @@ async function pushSubscribe(env, me, body) {
     prefs, lang: body.lang === "he" ? "he" : "en", at: Date.now(),
   });
   await env.PUSH.put(key, JSON.stringify(rec));
-  return { ok: true, on: rec.perm === "granted" && rec.subs.length > 0 };
+  return { ok: true, on: rec.perm === "granted" && (rec.subs.length + rec.apns.length) > 0 };
 }
 
 async function pushStatus(env) {
@@ -178,7 +193,7 @@ async function pushStatus(env) {
     const page = await env.PUSH.list({ prefix: "sub:", cursor });
     for (const k of page.keys) {
       const r = await env.PUSH.get(k.name, "json");
-      if (r) people.push({ uid: r.uid, perm: r.perm, devices: (r.subs || []).length, prefs: r.prefs, at: r.at });
+      if (r) people.push({ uid: r.uid, perm: r.perm, devices: (r.subs || []).length + (r.apns || []).length, app: (r.apns || []).length > 0, prefs: r.prefs, at: r.at });
     }
     cursor = page.list_complete ? null : page.cursor;
   } while (cursor);
@@ -241,13 +256,17 @@ async function pushNotify(env, me, token, body) {
     const page = await env.PUSH.list({ prefix: "sub:", cursor });
     for (const k of page.keys) {
       const s = await env.PUSH.get(k.name, "json");
-      if (!s || s.uid === sender || s.perm !== "granted" || !(s.subs || []).length) continue;
+      if (!s || s.uid === sender || s.perm !== "granted" || !((s.subs || []).length + (s.apns || []).length)) continue;
       if (s.prefs && s.prefs[type] === false) continue;
       if (!sees(s)) continue;
       const msg = JSON.stringify({ title: title(s.lang), body: String(text || TXT.items[s.lang]).slice(0, 180), url, tag: type });
-      for (const sub of s.subs) jobs.push(sendPush(env, sub, msg).then(st => {
+      for (const sub of (s.subs || [])) jobs.push(sendPush(env, sub, msg).then(st => {
         if (st === 404 || st === 410) return dropSub(env, s.uid, sub.endpoint);
         if (st >= 200 && st < 300) sent++;
+      }).catch(() => {}));
+      for (const tok of (s.apns || [])) jobs.push(sendApns(env, tok, JSON.parse(msg)).then(st => {
+        if (st === "gone") return dropApns(env, s.uid, tok);
+        if (st === 200) sent++;
       }).catch(() => {}));
     }
     cursor = page.list_complete ? null : page.cursor;
@@ -260,6 +279,51 @@ async function dropSub(env, uid, endpoint) {
   if (!rec) return;
   rec.subs = (rec.subs || []).filter(s => s.endpoint !== endpoint);
   await env.PUSH.put(key, JSON.stringify(rec));
+}
+
+async function dropApns(env, uid, tok) {
+  const key = "sub:" + uid, rec = await env.PUSH.get(key, "json");
+  if (!rec) return;
+  rec.apns = (rec.apns || []).filter(t => t !== tok);
+  await env.PUSH.put(key, JSON.stringify(rec));
+}
+
+/* ---------- Apple push (APNs) for the iPhone app, token-based (.p8 key) ---------- */
+let apnsJwt = null;   // { t, at }: Apple wants a new token at most every 20-60 minutes
+async function apnsToken(env) {
+  if (apnsJwt && Date.now() - apnsJwt.at < 40 * 60 * 1000) return apnsJwt.t;
+  const pem = String(env.APNS_KEY).replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+  const der = Uint8Array.from(atob(pem), c => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey("pkcs8", der, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const head = b64u(enc.encode(JSON.stringify({ alg: "ES256", kid: String(env.APNS_KEY_ID).trim() })));
+  const claims = b64u(enc.encode(JSON.stringify({ iss: String(env.APNS_TEAM_ID).trim(), iat: Math.floor(Date.now() / 1000) })));
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, enc.encode(head + "." + claims));
+  apnsJwt = { t: `${head}.${claims}.${b64u(sig)}`, at: Date.now() };
+  return apnsJwt.t;
+}
+async function sendApns(env, tok, m) {
+  if (!env.APNS_KEY || !env.APNS_KEY_ID || !env.APNS_TEAM_ID) return 0;
+  const host = env.APNS_SANDBOX === "1" ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
+  const res = await fetch(`${host}/3/device/${tok}`, {
+    method: "POST",
+    headers: {
+      authorization: `bearer ${await apnsToken(env)}`,
+      "apns-topic": env.APNS_TOPIC || "com.avivloya.shevetchen",
+      "apns-push-type": "alert",
+      "apns-priority": "10",
+      "apns-expiration": String(Math.floor(Date.now() / 1000) + 86400),
+      ...(m.tag ? { "apns-collapse-id": String(m.tag).slice(0, 60) } : {}),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ aps: { alert: { title: m.title, body: m.body }, sound: "default", "thread-id": m.tag || "shevet" }, url: m.url }),
+  });
+  if (res.status === 200) return 200;
+  let reason = "";
+  try { reason = (await res.json()).reason || ""; } catch {}
+  if (res.status === 410 || reason === "BadDeviceToken" || reason === "Unregistered") return "gone";
+  if (res.status === 403 && /ExpiredProviderToken|InvalidProviderToken/.test(reason)) apnsJwt = null;
+  console.warn("APNs", res.status, reason);
+  return res.status;
 }
 
 /* ---------- Web Push (VAPID + aes128gcm), no libraries ---------- */

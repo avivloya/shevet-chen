@@ -4,6 +4,21 @@
    Firebase Auth and Cloud Firestore, so the app code itself stays the same. */
 (function () {
   var cfg = window.FIREBASE_CONFIG;
+  /* ---------- the iPhone app (Capacitor) ----------
+     The App Store app opens this same website inside a native shell. There,
+     window.Capacitor talks to native code: Face ID, push notifications, haptics. */
+  var CAP = window.Capacitor;
+  var NATIVE = !!(CAP && CAP.isNativePlatform && CAP.isNativePlatform() && CAP.nativePromise);
+  function nat(plugin, method, opts) { return NATIVE ? CAP.nativePromise(plugin, method, opts || {}) : Promise.reject(new Error('web')); }
+  function natOn(plugin, ev, cb) { if (NATIVE && CAP.nativeCallback) CAP.nativeCallback(plugin, 'addListener', { eventName: ev }, cb); }
+  if (NATIVE) {
+    document.documentElement.classList.add('native-app');
+    window.shevetNative = {
+      haptic: function (style) { return nat('Haptics', 'impact', { style: style === 'heavy' ? 'HEAVY' : style === 'medium' ? 'MEDIUM' : 'LIGHT' }).catch(function () {}); },
+      success: function () { return nat('Haptics', 'notification', { type: 'SUCCESS' }).catch(function () {}); }
+    };
+    nat('StatusBar', 'setStyle', { style: 'LIGHT' }).catch(function () {});
+  }
   var configured = cfg && cfg.apiKey && cfg.apiKey.indexOf('PASTE') !== 0;
 
   /* ---------- small UI helpers for the sign-in screen ---------- */
@@ -35,11 +50,11 @@
   var T = HE ? {
     google: 'המשך עם Google', or: 'או עם אימייל', mail: 'אימייל', pass: 'סיסמה (6 תווים לפחות)', signIn: 'כניסה', create: 'יצירת חשבון',
     toUp: 'חדשים כאן? יצירת חשבון', toIn: 'כבר יש לכם חשבון? כניסה', forgot: 'שכחתי סיסמה', typeMail: 'כתבו קודם את האימייל.',
-    resetSent: 'שלחנו קישור לאיפוס לאימייל.', signOut: 'יציאה', sub: 'תנועת הצופים · שכב״ג', name: 'שבט חן', hi: 'היכנסו כדי להמשיך', foot: 'שבט חן · תנועת הצופים'
+    resetSent: 'שלחנו קישור לאיפוס לאימייל.', signOut: 'יציאה', gHint: 'נרשמתם קודם עם Google? כתבו את ה־Gmail שלכם ולחצו "שכחתי סיסמה" כדי לקבוע סיסמה.', sub: 'תנועת הצופים · שכב״ג', name: 'שבט חן', hi: 'היכנסו כדי להמשיך', foot: 'שבט חן · תנועת הצופים'
   } : {
     google: 'Continue with Google', or: 'or with email', mail: 'Email', pass: 'Password (6+ characters)', signIn: 'Sign in', create: 'Create account',
     toUp: 'New here? Create an account', toIn: 'Already have an account? Sign in', forgot: 'Forgot password', typeMail: 'Type your email first.',
-    resetSent: 'Check your email for a reset link.', signOut: 'Sign out', sub: 'Tzofim · Shachbag', name: 'Shevet Chen', hi: 'Sign in to continue', foot: 'Shevet Chen · Tzofim'
+    resetSent: 'Check your email for a reset link.', signOut: 'Sign out', gHint: 'Used Google before? Type your Gmail and tap "Forgot password" to set a password.', sub: 'Tzofim · Shachbag', name: 'Shevet Chen', hi: 'Sign in to continue', foot: 'Shevet Chen · Tzofim'
   };
   function gate(html) {
     var g = document.getElementById('fbGate');
@@ -152,6 +167,11 @@
         var m = document.getElementById('fbMail').value.trim(), p = document.getElementById('fbPass').value;
         (mode === 'in' ? auth.signInWithEmailAndPassword(m, p) : auth.createUserWithEmailAndPassword(m, p)).catch(err);
       };
+      if (NATIVE) {
+        var gb = g.querySelector('#fbGoogle'), orl = g.querySelector('.or'), lk = g.querySelector('.links');
+        if (gb) gb.remove(); if (orl) orl.remove();
+        if (lk && mode === 'in') { var hint = document.createElement('p'); hint.className = 'hi'; hint.style.cssText = 'font-size:.82rem;margin:18px 0 0'; hint.textContent = T.gHint; lk.parentNode.insertBefore(hint, lk.nextSibling); }
+      }
       g.querySelector('#fbSwitch').onclick = function () { mode = mode === 'in' ? 'up' : 'in'; draw(); };
       var r = g.querySelector('#fbReset');
       if (r) r.onclick = function () {
@@ -268,8 +288,31 @@
   };
   var P_TYPES = ['announce', 'chat', 'event', 'task', 'machsan'], P_PREFS = 'shevet-push-prefs', P_LATER = 'shevet-push-later';
   function pushBase() { return window.CHENY_URL ? String(window.CHENY_URL).replace(/\/+$/, '') : ''; }
-  function pushOk() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
-  function pushPerm() { return pushOk() ? Notification.permission : 'unsupported'; }
+  function pushOk() { return NATIVE || ('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window); }
+  // In the iPhone app: 'granted' | 'denied' | 'default', read from iOS.
+  var natPerm = 'default', apnsTok = null, apnsWait = null;
+  function natPermRead() {
+    return nat('PushNotifications', 'checkPermissions').then(function (r) {
+      var v = r && r.receive; natPerm = v === 'granted' ? 'granted' : v === 'denied' ? 'denied' : 'default'; return natPerm;
+    }, function () { return natPerm; });
+  }
+  function natToken() {
+    if (apnsTok) return Promise.resolve(apnsTok);
+    if (!apnsWait) apnsWait = new Promise(function (ok, no) {
+      natOn('PushNotifications', 'registration', function (t) { if (t && t.value) { apnsTok = t.value; ok(apnsTok); } });
+      natOn('PushNotifications', 'registrationError', function (e) { apnsWait = null; no(new Error((e && e.error) || 'APNs registration failed')); });
+      nat('PushNotifications', 'register').catch(function (e) { apnsWait = null; no(e); });
+    });
+    return apnsWait;
+  }
+  if (NATIVE) {
+    // Tapping a notification opens the right page.
+    natOn('PushNotifications', 'pushNotificationActionPerformed', function (a) {
+      var d = a && a.notification && a.notification.data, u = d && d.url;
+      if (u && u.indexOf(location.origin) === 0) { var h = u.indexOf('#'); if (h >= 0) location.hash = u.slice(h); }
+    });
+  }
+  function pushPerm() { return NATIVE ? natPerm : pushOk() ? Notification.permission : 'unsupported'; }
   function pushPrefs() { try { return JSON.parse(localStorage.getItem(P_PREFS) || '{}') || {}; } catch (e) { return {}; } }
   function pushCall(path, body) {
     var u = auth.currentUser; if (!u || !pushBase()) return Promise.reject(new Error('off'));
@@ -284,6 +327,11 @@
   }
   function pushSync() {
     if (!pushBase()) return Promise.resolve(null);
+    if (NATIVE) return natPermRead().then(function (perm) {
+      var body = { perm: perm, prefs: pushPrefs(), lang: HE ? 'he' : 'en', native: 'ios' };
+      if (perm !== 'granted') return pushCall('/push/subscribe', body);
+      return natToken().then(function (t) { body.apns = t; return pushCall('/push/subscribe', body); });
+    }).catch(function (e) { console.warn('Notifications', e); });
     var perm = pushPerm(), body = { perm: perm, prefs: pushPrefs(), lang: HE ? 'he' : 'en' };
     if (perm !== 'granted') return pushCall('/push/subscribe', body).catch(function () {});
     return swReady().then(function (reg) {
@@ -297,7 +345,10 @@
       .catch(function (e) { console.warn('Notifications', e); });
   }
   function unb64u(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), function (c) { return c.charCodeAt(0); }); }
-  function pushAsk() { return Notification.requestPermission().then(function () { return pushSync(); }); }
+  function pushAsk() {
+    if (NATIVE) return nat('PushNotifications', 'requestPermissions').catch(function () {}).then(function () { return pushSync(); });
+    return Notification.requestPermission().then(function () { return pushSync(); });
+  }
 
   // Tell the helper when something new is posted, so it can notify the right people.
   var notifyBatches = {};
@@ -364,6 +415,7 @@
       setInterval(function () { if (document.getElementById('setAcct') && !document.getElementById('setPush')) drawPushSettings(); }, 800);
       document.addEventListener('visibilitychange', function () { if (!document.hidden) { pushSync(); var b = document.getElementById('setPush'); if (b) drawPushSettings(); } });
       // One-time friendly ask (only in the home-screen app, where iPhones allow notifications)
+      (NATIVE ? natPermRead() : Promise.resolve()).then(function () {
       if (pushPerm() !== 'default') return;
       var later = 0; try { later = +localStorage.getItem(P_LATER) || 0; } catch (e) {}
       if (Date.now() - later < 3 * 864e5) return;
@@ -375,6 +427,7 @@
         document.getElementById('pushNo').onclick = function () { try { localStorage.setItem(P_LATER, String(Date.now())); } catch (e) {} a.remove(); };
         document.getElementById('pushYes').onclick = function () { a.remove(); pushAsk(); };
       }, 9000);
+      });
     });
   });
 
@@ -392,11 +445,15 @@
   function rnd(n) { var a = new Uint8Array(n); crypto.getRandomValues(a); return a; }
   function b64(buf) { return btoa(String.fromCharCode.apply(null, new Uint8Array(buf))); }
   function unb64(s) { return Uint8Array.from(atob(s), function (c) { return c.charCodeAt(0); }); }
+  var FR = HE ? 'פתיחת שבט חן' : 'Unlock Shevet Chen';
+  function fidNat() { return nat('ShevetBiometric', 'verify', { reason: FR }).catch(function (e) { var x = new Error(e && e.message); x.name = e && e.code === 'cancelled' ? 'NotAllowedError' : 'Error'; throw x; }); }
   function fidAvailable() {
+    if (NATIVE) return nat('ShevetBiometric', 'check').then(function (r) { return !!(r && r.available); }, function () { return false; });
     return window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable
       ? PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(function () { return false; }) : Promise.resolve(false);
   }
   function fidCreate(u) {
+    if (NATIVE) return fidNat().then(function () { fidSet({ uid: u.uid, native: 1 }); });
     return navigator.credentials.create({ publicKey: {
       rp: { name: 'Shevet Chen' },
       user: { id: new TextEncoder().encode(u.uid).slice(0, 64), name: u.email || u.uid, displayName: u.displayName || u.email || 'Shevet Chen' },
@@ -407,6 +464,7 @@
     } }).then(function (c) { fidSet({ uid: u.uid, id: b64(c.rawId) }); });
   }
   function fidCheck(f) {
+    if (NATIVE || f.native) return fidNat();
     return navigator.credentials.get({ publicKey: {
       challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: unb64(f.id) }], userVerification: 'required', timeout: 60000
     } });
@@ -429,7 +487,7 @@
   // Lock at start if this device has Face ID turned on.
   // A refresh (pull-down, auto-update) in the same session doesn't lock again; opening the app fresh does.
   var fidFresh = false; try { fidFresh = sessionStorage.getItem('shevet-fid-ok') === '1'; } catch (e) {}
-  var fidLocked = !!fidGet() && !!window.PublicKeyCredential && !fidFresh;
+  var fidLocked = !!fidGet() && (NATIVE ? !!fidGet().native : !!window.PublicKeyCredential && !fidGet().native) && !fidFresh;
   if (fidLocked) onReady(function () {
     var f = fidGet(), box = document.createElement('div');
     box.id = 'fidLock'; box.dir = HE ? 'rtl' : 'ltr';
@@ -493,6 +551,68 @@
           document.getElementById('fidYes').onclick = function () { fidCreate(u).then(function () { close(); var d = document.getElementById('fbFaceId'); if (d) d.textContent = FT.setting + ': ' + FT.isOn; }, function () {}); };
         }, 4000);
       });
+    });
+  });
+
+  /* ---------- Delete my account (Settings > My account) ----------
+     Apple requires that anyone who can make an account can also delete it in the app. */
+  var DT = HE ? {
+    row: 'מחיקת החשבון שלי', h: 'למחוק את החשבון?', p: 'החשבון, הפרופיל, שם המשתמש והתמונה יימחקו לתמיד. הודעות ופעולות ששלחתם נשארות בשבט, ומרכז יכול למחוק אותן. כדי לחזור תצטרכו להירשם מחדש.',
+    yes: 'מחיקה לתמיד', no: 'ביטול', owner: 'בעל האפליקציה לא יכול למחוק את החשבון שלו מכאן.', again: 'מטעמי אבטחה צריך להתחבר שוב. התחברו ונסו שוב.', fail: 'לא הצליח. בדקו את האינטרנט ונסו שוב.', busy: 'מוחק…'
+  } : {
+    row: 'Delete my account', h: 'Delete your account?', p: 'Your account, profile, username and picture are deleted for good. Messages and peulot you posted stay with the shevet, and a merakez can remove them. To come back you would sign up again.',
+    yes: 'Delete for good', no: 'Cancel', owner: 'The app owner can’t delete their own account here.', again: 'For safety, please sign in again, then try deleting once more.', fail: 'That didn’t work. Check your internet and try again.', busy: 'Deleting…'
+  };
+  function deleteAccount(u) {
+    var uid = u.uid;
+    return fs.doc('profiles/' + uid).get().catch(function () { return null; }).then(function (pr) {
+      var un = pr && pr.exists && pr.data().username ? String(pr.data().username).toLowerCase() : '';
+      var jobs = ['profiles/', 'users/', 'requests/', 'approvals/'].map(function (c) { return fs.doc(c + uid).delete().catch(function () {}); });
+      if (un) jobs.push(fs.doc('usernames/' + un).delete().catch(function () {}));
+      return Promise.all(jobs);
+    }).then(function () { return u.delete(); });
+  }
+  function askDelete(u) {
+    if (document.getElementById('delAsk')) return;
+    var a = document.createElement('div'); a.id = 'delAsk'; a.dir = HE ? 'rtl' : 'ltr';
+    a.innerHTML = '<div class="card"><b>' + DT.h + '</b><p>' + DT.p + '</p><div class="msg" role="alert"></div><button type="button" class="go">' + DT.yes + '</button><button type="button" class="no">' + DT.no + '</button></div>';
+    document.body.appendChild(a);
+    var msg = a.querySelector('.msg'), go = a.querySelector('.go');
+    a.querySelector('.no').onclick = function () { a.remove(); };
+    a.onclick = function (ev) { if (ev.target === a) a.remove(); };
+    go.onclick = function () {
+      ownerP.then(function (own) {
+        if (own) { msg.textContent = DT.owner; return; }
+        go.disabled = true; go.textContent = DT.busy;
+        deleteAccount(u).then(function () {
+          try { ['shevet-faceid', 'shevet-faceid-asked', 'shevet-owner-uid'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
+          location.reload();
+        }, function (e) {
+          go.disabled = false; go.textContent = DT.yes;
+          if (e && e.code === 'auth/requires-recent-login') { msg.textContent = DT.again; setTimeout(function () { auth.signOut().then(function () { location.reload(); }); }, 2600); }
+          else msg.textContent = DT.fail;
+        });
+      });
+    };
+  }
+  var delCss = document.createElement('style');
+  delCss.textContent =
+    '#delAsk{position:fixed;inset:0;z-index:9995;background:rgba(20,25,22,.32);display:flex;align-items:flex-end;justify-content:center;padding:12px 12px calc(14px + env(safe-area-inset-bottom,0px))}' +
+    '#delAsk .card{width:100%;max-width:440px;background:#fff;border-radius:22px;padding:20px 18px 14px;color:#1e3a2f;display:flex;flex-direction:column;gap:8px}' +
+    '#delAsk b{font-size:1.05rem}#delAsk p{margin:0 0 6px;color:#6f8178;font-size:.9rem;line-height:1.45}#delAsk .msg{color:#b4436c;font-size:.86rem;min-height:1.1em}' +
+    '#delAsk button{font:inherit;font-weight:700;cursor:pointer;border-radius:14px;padding:13px;border:0;background:#f3f1ec;color:#1e3a2f}#delAsk button.go{background:#c0507a;color:#fff}#delAsk button:disabled{opacity:.6}' +
+    '#fbDelete:not(.set-row){font:inherit;cursor:pointer;border:0;background:none;color:#b4436c;font-size:.85rem;padding:6px 0}';
+  document.head.appendChild(delCss);
+  signedIn.then(function (u) {
+    onReady(function () {
+      setInterval(function () {
+        var so = document.getElementById('fbSignOut');
+        if (!so || !so.isConnected || document.getElementById('fbDelete')) return;
+        var b = document.createElement('button'); b.id = 'fbDelete'; b.type = 'button'; b.textContent = DT.row;
+        if (so.classList.contains('set-row')) b.className = 'set-row warn';
+        b.onclick = function () { askDelete(u); };
+        so.parentNode.insertBefore(b, so.nextSibling);
+      }, 800);
     });
   });
 

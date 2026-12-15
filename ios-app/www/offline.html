@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Shevet Chen</title>
+<style>
+  html,body{margin:0;height:100%;background:#faf7f2;color:#1e3a2f;font-family:-apple-system,system-ui,sans-serif;-webkit-user-select:none;user-select:none}
+  body{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;box-sizing:border-box}
+  img{width:min(60vw,260px);height:auto;margin-bottom:28px}
+  h1{font-size:1.2rem;margin:0 0 6px}
+  p{margin:0 0 22px;color:#6f8178;line-height:1.45;max-width:300px}
+  button{font:inherit;font-weight:600;border:0;border-radius:999px;padding:12px 28px;background:#2f6b52;color:#fff}
+</style>
+</head>
+<body>
+  <img src="logo.png" alt="Shevet Chen">
+  <h1 id="h">No connection</h1>
+  <p id="p">Shevet Chen needs the internet the first time it opens. Check your Wi-Fi or data and try again.</p>
+  <button id="b" type="button">Try again</button>
+<script>
+  if ((navigator.language || '').indexOf('he') === 0) {
+    document.documentElement.dir = 'rtl';
+    document.getElementById('h').textContent = 'אין חיבור';
+    document.getElementById('p').textContent = 'שבט חן צריך אינטרנט כדי להיפתח. בדקו את ה־Wi‑Fi או הסלולר ונסו שוב.';
+    document.getElementById('b').textContent = 'לנסות שוב';
+  }
+  function go() { location.href = 'https://avivloya.github.io/shevet-chen/'; }
+  document.getElementById('b').onclick = go;
+  window.addEventListener('online', go);
+</script>
+</body>
+</html>

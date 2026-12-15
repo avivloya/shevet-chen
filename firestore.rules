@@ -31,6 +31,7 @@ service cloud.firestore {
     match /approvals/{uid} {
       allow read: if member() || self(uid);
       allow write: if manager() && !self(uid);
+      allow delete: if self(uid);   // "Delete my account"
     }
     // Join requests: your own, or the owner sees all.
     match /requests/{uid} {
@@ -52,6 +53,7 @@ service cloud.firestore {
     match /profiles/{uid} {
       allow read: if member() || self(uid);
       allow write: if isOwner() || (self(uid) && profileOk());
+      allow delete: if self(uid);   // "Delete my account"
     }
     // One username per person: the first to claim a name keeps it.
     match /usernames/{key} {
